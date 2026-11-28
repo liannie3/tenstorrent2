@@ -45,17 +45,17 @@ parser = argparse.ArgumentParser(formatter_class = lambda prog: argparse.HelpFor
 #NOTE: should be unncessary, only e2e runs
 #parser.add_argument("--setting", choices = ["latency", "hardware", "holistic", "profile", "e2e"], default = "latency", help = "determines what setting harness runs under (defaulted to e2e)")
 #NOTE: should be unnecessary, only bf16 runs for now
-#parser.add_argument("--precision", choices = ["bf16", "fp32"], default = "bf16", help = "determines model data percision (defaulted to bf16)") #model data precision, optional, bf16 default to best match TT
-#NOTE: should be unnecessary, only inductor runs for now
-#parser.add_argument("--optimization", choices = ["inductor", "aot_eager", "eager"], default = "inductor", help = "determines torch.compile backend, aot_eager = no fusion / no Triton optimization (defaulted to inductor)") #set level of compile time optimization via compilation backend tuning
+parser.add_argument("--precision", choices = ["bf16", "fp32"], default = "bf16", help = "determines model data percision (defaulted to bf16)") #model data precision, optional, bf16 default to best match TT
+parser.add_argument("--optimization", choices = ["inductor", "aot_eager", "eager"], default = "inductor", help = "determines torch.compile backend, aot_eager = no fusion / no Triton optimization (defaulted to inductor)") #set level of compile time optimization via compilation backend tuning
 parser.add_argument("--batch_size", type = int, choices = [1, 2, 4, 8, 16, 32, 64] , default = 1, help = "determines throughput of images sent through the model per batch (defaulted to 1)")
 parser.add_argument("--step", type = int, choices = [1,2,4,8,16], default = 1, help = "creates subset of image database composed of every nth image (defaulted to 1)") #used to create accurate subset of db
 parser.add_argument("--reuse", action = "store_true", help = "indicates that previous runs profiled data may be reused for calculation (defaulted to false, useful for demo)") #indicates if step 1-3 are to be skipped, and only recalculates stale data
 args = parser.parse_args()
 
 batch_size = str(args.batch_size) #NOTE: string, since it goes on the command line and is compared to the csv's text
-harness_args = ["main.py", "--setting", "e2e", "--batch_size", batch_size, "--step", str(args.step)] #args to be passed to harness run
-profile = BENCH_DIR / f"nsys_e2e_b{batch_size}" #nsys adds .nsys-rep, nsys stats adds _<report>.csv
+harness_args = ["main.py", "--setting", "e2e", "--batch_size", batch_size, "--step", str(args.step),
+                "--optimization", args.optimization, "--precision", args.precision] #args to be passed to harness run
+profile = BENCH_DIR / f"nsys_e2e_b{batch_size}_{args.optimization}_{args.precision}" #nsys adds .nsys-rep, nsys stats adds _<report>.csv
 
 #paths to traces from current or previous runs (recalculated in --reuse case)
 host_csv = Path(f"{profile}_nvtx_pushpop_trace.csv")
@@ -81,7 +81,7 @@ if not args.reuse:
 
 elif not (host_csv.exists() and gpu_csv.exists()): #no previous work to recalculate off of
     sys.exit(f"ERROR: --reuse flag BUT NO SAVED EXPORTS FOR BATCH {batch_size} ({host_csv.name}, {gpu_csv.name})")
-e2e_ms, e2e_step = latest_e2e_ms(BENCH_DIR / "stage_timings.csv", batch_size, E2E_STEPS, str(args.step))
+e2e_ms, e2e_step = latest_e2e_ms(BENCH_DIR / "stage_timings.csv", batch_size, E2E_STEPS, str(args.step), args.optimization, args.precision)
 
 #read host ranges: (name, start, end) in ns
 ranges = []
@@ -197,5 +197,5 @@ else:
             writer.writeheader()
         for row in rows:
             writer.writerow({"timestamp" : time.strftime("%Y-%m-%d %H:%M:%S"), "batch_size" : batch_size, "step" : args.step,
-                             "optimization" : "inductor", "precision" : "bf16", "batches" : n, "e2e_ms_per_batch" : e2e_ms, **row})
+                             "optimization" : args.optimization, "precision" : args.precision, "batches" : n, "e2e_ms_per_batch" : e2e_ms, **row})
     print(f"  SAVED: {share_csv}")

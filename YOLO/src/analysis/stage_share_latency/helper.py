@@ -12,17 +12,18 @@ def run(title, cmd, cwd):
         sys.exit(f"ERROR: {title} FAILED (see the output above)")
 
 #returns the latest unprofiled e2e ms per batch saved in stage_timings.csv for this batch size and step size
-def latest_e2e_ms(csv_path, batch_size, steps, step):
+def latest_e2e_ms(csv_path, batch_size, steps, step, optimization, precision):
     found = {}
     for row in csv.DictReader(open(csv_path)):
         if "substep" not in row: #older stage_timings.csv rows, before the "step" column was renamed to "substep"
             continue
-        if row.get("pass") == "e2e" and row.get("batch_size") == batch_size and row.get("step") == step and row.get("substep") in steps:
+        if (row.get("pass") == "e2e" and row.get("batch_size") == batch_size and row.get("step") == step
+                and row.get("optimization") == optimization and row.get("precision") == precision and row.get("substep") in steps):
             found[row["substep"]] = float(row["ms"]) #later rows replace earlier ones
     for substep in steps:
         if substep in found:
             return found[substep], substep
-    sys.exit(f"ERROR: NO e2e {' / '.join(steps)} ROW FOR BATCH {batch_size} STEP {step} IN {csv_path}")
+    sys.exit(f"ERROR: NO e2e {' / '.join(steps)} ROW FOR BATCH {batch_size} STEP {step} {optimization} {precision} IN {csv_path}")
 
 #reads an nsys stats csv into a list of dicts
 #NOTE: nsys prints a few lines before the header in some versions, so the header is found by looking for "Name"
