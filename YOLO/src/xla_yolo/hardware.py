@@ -49,6 +49,7 @@ while True:
           f"{reader.read_entry(TelemetryTag.VCORE.value) / 1000},"
           f"{reader.read_entry(TelemetryTag.TDC.value) & 0xFFFF},"
           f"{temp_c(reader.read_entry(TelemetryTag.ASIC_TEMPERATURE.value)):.2f},"
+          f"{reader.read_entry(TelemetryTag.MAX_GDDR_TEMP.value) & 0xFF},"
           f"{gddr_avg_c():.1f},"
           f"{reader.read_entry(TelemetryTag.FAN_RPM.value)}", flush = True)
     time.sleep(interval)
