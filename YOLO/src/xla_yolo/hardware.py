@@ -16,7 +16,6 @@ from timing import _card_sync #requires read back barrier to repalce torch.cuda.
 #each tt smi snapshot takes 190ms, so instead we open the card once with tt-smi library and read sensors in a loop
 #printing and writing metrics to a CSV row every INTERVAL ms (columns in TT_SMI_FIELDS)
 
-
 TT_SAMPLER = """
 import sys, time
 from tt_umd import TelemetryTag
@@ -26,11 +25,21 @@ interval = float(sys.argv[1]) / 1000
 _, devices = discover()
 reader = list(devices.values())[0].get_arc_telemetry_reader()
 TAG_INPUT_POWER = 54   #whole-card power; tt-smi reads it by this number too
+GDDR_TAGS = (TelemetryTag.GDDR_0_1_TEMP, TelemetryTag.GDDR_2_3_TEMP, TelemetryTag.GDDR_4_5_TEMP, TelemetryTag.GDDR_6_7_TEMP)
 
 def temp_c(raw):       #temperature is stored as a signed 16.16 fixed-point number
     if raw & 0x80000000:
         raw -= 1 << 32
     return raw / 65536
+
+def gddr_avg_c():      #each GDDR tag packs 4 one-byte temperatures (top / bottom of two memory chips), average of all of them
+    temps = []
+    for tag in GDDR_TAGS:
+        raw = reader.read_entry(tag.value)
+        for shift in (0, 8, 16, 24):
+            if (raw >> shift) & 0xFF > 0: #0 = no reading (chip not enabled)
+                temps.append((raw >> shift) & 0xFF)
+    return sum(temps) / len(temps) if temps else 0
 
 while True:
     print(f"{time.time():.4f},"
@@ -39,11 +48,13 @@ while True:
           f"{reader.read_entry(TelemetryTag.AICLK.value) & 0xFFFF},"
           f"{reader.read_entry(TelemetryTag.VCORE.value) / 1000},"
           f"{reader.read_entry(TelemetryTag.TDC.value) & 0xFFFF},"
-          f"{temp_c(reader.read_entry(TelemetryTag.ASIC_TEMPERATURE.value)):.2f}", flush = True)
+          f"{temp_c(reader.read_entry(TelemetryTag.ASIC_TEMPERATURE.value)):.2f},"
+          f"{reader.read_entry(TelemetryTag.MAX_GDDR_TEMP.value) & 0xFF},"
+          f"{gddr_avg_c():.1f}", flush = True)
     time.sleep(interval)
 """
 
-TT_SMI_FIELDS = "time,power_w,board_power_w,aiclk_mhz,voltage_v,current_a,asic_temp_c"
+TT_SMI_FIELDS = "time,power_w,board_power_w,aiclk_mhz,voltage_v,current_a,asic_temp_c,max_gddr_temp_c,avg_gddr_temp_c"
 
 
 def identify_monitor():
@@ -67,9 +78,14 @@ def hw_monitor():
     config.BENCH_DIR.mkdir(parents = True, exist_ok = True) #create benchmarking/ folder if missing
     log_path = config.BENCH_DIR / f"{name}.csv" #write to tt_smi.csv vs log files in CUDA
 
-    if not log_path.exists(): #write the csv header once the first time the file is made
+     if not log_path.exists(): #write the csv header once the first time the file is made
         with open(log_path, "w") as log:
             log.write(TT_SMI_FIELDS + "\n")
+    else:
+        lines = log_path.read_text().splitlines(keepends = True)
+        if lines and lines[0].strip() != TT_SMI_FIELDS: #file from before a column was added: swap in the new header, older lines just have the new columns empty
+            lines[0] = TT_SMI_FIELDS + "\n"
+            log_path.write_text("".join(lines))
                 
     with open(log_path, "a") as log:
         proc = subprocess.Popen(cmd, stdout = log)
