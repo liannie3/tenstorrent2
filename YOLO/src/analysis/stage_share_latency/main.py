@@ -48,10 +48,11 @@ parser.add_argument("--reuse", action = "store_true", help = "indicates that pre
 args = parser.parse_args()
 
 batch_size = str(args.batch_size) #NOTE: string, since it goes on the command line and is compared to the csv's text
+precision = "bf16" #NOTE: TT always runs bf16 (the harness has no --precision), only used to match / fill the precision column
 harness_args = ["main.py", "--setting", "e2e", "--batch_size", batch_size, "--step", str(args.step),
                 "--optimization", str(args.optimization)] #args to be passed to harness run
-host_dir = BENCH_DIR / f"tracy_e2e_b{batch_size}_host" #tracy --no-device writes .logs/tracy_ops_data.csv in here
-device_dir = BENCH_DIR / f"tracy_e2e_b{batch_size}" #tracy writes reports/<date>/ops_perf_results_<date>.csv in here
+host_dir = BENCH_DIR / f"tracy_e2e_b{batch_size}_opt{args.optimization}_{precision}_host" #tracy --no-device writes .logs/tracy_ops_data.csv in here
+device_dir = BENCH_DIR / f"tracy_e2e_b{batch_size}_opt{args.optimization}_{precision}" #tracy writes reports/<date>/ops_perf_results_<date>.csv in here
 host_log = host_dir / ".logs" / "tracy_ops_data.csv"
 
 if not args.reuse:
@@ -72,7 +73,7 @@ if not args.reuse:
     #3. device run: card profiler on, only its device kernel durations are used
     run("STEP 3: profiled e2e run under tracy, with the card profiler", [sys.executable, "-m", "tracy"] + TRACY_FLAGS
                                                  + ["-o", str(device_dir)] + harness_args + ["--profiled"], HARNESS_DIR)
-e2e_ms, e2e_step = latest_e2e_ms(BENCH_DIR / "stage_timings.csv", batch_size, E2E_STEPS, str(args.step))
+e2e_ms, e2e_step = latest_e2e_ms(BENCH_DIR / "stage_timings.csv", batch_size, E2E_STEPS, str(args.step), str(args.optimization), precision)
 ops_csv = latest_ops_csv(device_dir)
 
 #host run: signposts + card op dispatches, from tracy's host log (";" separated, messages wrapped in backticks)
@@ -163,7 +164,6 @@ print(f"  CHECK: host run substeps {avg([sum(v[0] for v in b.values()) for b in 
 print(f"\n  SAVED: {host_log}\n         {ops_csv}")
 
 #save the results table to stage_share.csv
-#NOTE: precision is always bf16 on TT
 #NOTE: only saved on a fresh run, --reuse re-reads profiles that are already saved, so saving again would add the same run twice
 if args.reuse:
     print(f"  NOT SAVED TO stage_share.csv (--reuse, these profiles were saved when they were made)")
@@ -178,6 +178,6 @@ else:
             writer.writeheader()
         for row in rows:
             writer.writerow({"timestamp" : time.strftime("%Y-%m-%d %H:%M:%S"), "batch_size" : batch_size, "step" : args.step,
-                             "optimization" : args.optimization, "precision" : "bf16", "batches" : len(batches),
+                             "optimization" : args.optimization, "precision" : precision, "batches" : len(batches),
                              "e2e_ms_per_batch" : e2e_ms, **row})
     print(f"  SAVED: {share_csv}")
