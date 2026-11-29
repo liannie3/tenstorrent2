@@ -61,8 +61,8 @@ NECK_BOUNDARY = 21 #indicates neck layers are 10-21.
 #######################################################################################################################################################################  
 
 #TODO: add hw monitor once hardware metrics are implemented
-#indicates maximum of thirty seconds per stage for aggregate hardware testing
-PHASE_LIMIT = 30.0 #used to be 5
+#indicates maximum of 5 seconds per stage for aggregate hardware testing
+PHASE_LIMIT = 5
 HW_SAMPLE_SIZE = 25
 COOLDOWN = 30 #wait 30 seconds in between measuring hw substage activity, allows time for chip to cool and prevent heat from previous substage work from spilling over into another substage
 #######################################################################################################################################################################  

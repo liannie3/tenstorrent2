@@ -49,13 +49,12 @@ while True:
           f"{reader.read_entry(TelemetryTag.VCORE.value) / 1000},"
           f"{reader.read_entry(TelemetryTag.TDC.value) & 0xFFFF},"
           f"{temp_c(reader.read_entry(TelemetryTag.ASIC_TEMPERATURE.value)):.2f},"
-          f"{reader.read_entry(TelemetryTag.MAX_GDDR_TEMP.value) & 0xFF},"
-          f"{gddr_avg_c():.1f}", flush = True)
+          f"{gddr_avg_c():.1f},"
+          f"{reader.read_entry(TelemetryTag.FAN_RPM.value)}", flush = True)
     time.sleep(interval)
 """
 
-TT_SMI_FIELDS = "time,power_w,board_power_w,aiclk_mhz,voltage_v,current_a,asic_temp_c,max_gddr_temp_c,avg_gddr_temp_c"
-
+TT_SMI_FIELDS = "time,power_w,board_power_w,aiclk_mhz,voltage_v,current_a,asic_temp_c,max_gddr_temp_c,avg_gddr_temp_c,fan_rpm"
 
 def identify_monitor():
     #check for tt-smi
