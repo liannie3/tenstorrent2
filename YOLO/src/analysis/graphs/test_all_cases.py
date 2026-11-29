@@ -5,24 +5,14 @@ import argparse
 import subprocess #runs the harness / nsys
 from pathlib import Path
 
-#NOTE: GOAL is to fill benchmarking/ with every run the graphs notebook needs, for every combination of the lists below
-#      runs ONE AT A TIME (nothing shares the GPU or a tegrastats window), and skips any combination that's already
-#      in the logs, so rerunning this only fills the gaps and never adds the same run twice
-#      order: latency + e2e first (fast), then nsys + stage share, then hardware (slow, ~4 min each), so the quick graphs work early
-#NOTE: hardware rows don't store precision, so hardware only runs with the FIRST precision in PRECISIONS
-#      (a second precision would be indistinguishable from the first in hw_metrics.csv / hw_stages.csv)
-#NOTE: nsys profiles are named nsys_e2e_b<batch>_step<step>_<optimization>_<precision> so different settings never overwrite each other
-#      (the stage share script's nsys_e2e_b<batch> files are left alone)
-#NOTE: stage share only takes --batch_size and --step, so the harness runs it with its defaults (inductor, bf16)
-#      it only runs for that optimization + precision, any other combination is left out
-#LOCATION: YOLO/src/analysis/graphs/fill_logs.py (next to the graphs notebook)
+#FILL BENCHMARKING LOG DIR WITH ALL POSSIBLE LOGS BY TESTING ALL POSSIBLE INPUT CASES FOR EACH RUN/PASS (HW, LATENCY, PROFILED)
 #USAGE: python fill_logs.py --dry_run     list what would run, run nothing
 #       python fill_logs.py               run everything that's missing (leave it in tmux)
 
 #WHAT TO RUN (edit these)
 BATCH_SIZES = [1, 2, 4, 8, 16, 32]
 STEPS = [4]
-OPTIMIZATIONS = ["inductor"]
+OPTIMIZATIONS = ["inductor", "aot_eager", "eager"]
 PRECISIONS = ["bf16"]
 SETTINGS = ["latency", "e2e", "nsys", "stage_share", "hardware"] #remove any you don't want
 
@@ -48,7 +38,8 @@ def read(name):
 def done(setting, b, step, opt, prec):
     if setting == "stage_share":
         for r in read("stage_share.csv"):
-            if r.get("batch_size") == str(b) and r.get("step") == str(step):
+            if (r.get("batch_size") == str(b) and r.get("step") == str(step)
+                    and r.get("optimization") == opt and r.get("precision") == prec):
                 return True
         return False
     if setting == "nsys":
@@ -85,11 +76,7 @@ for setting in SETTINGS:
     for prec in PRECISIONS:
         if setting == "hardware" and prec != PRECISIONS[0]:
             continue #see NOTE at the top
-        if setting == "stage_share" and prec != "bf16":
-            continue #see NOTE at the top
         for opt in OPTIMIZATIONS:
-            if setting == "stage_share" and opt != "inductor":
-                continue
             for step in STEPS:
                 for b in BATCH_SIZES:
                     if not done(setting, b, step, opt, prec):
@@ -118,7 +105,7 @@ for i, (setting, b, step, opt, prec) in enumerate(todo):
         if ok:
             ok = run(["nsys", "export", "--type=sqlite", "--force-overwrite=true", f"--output={profile}.sqlite", f"{profile}.nsys-rep"], name + "_export")
     elif setting == "stage_share":
-        ok = run([sys.executable, STAGE_SHARE, "--batch_size", b, "--step", step], name)
+        ok = run([sys.executable, STAGE_SHARE, "--batch_size", b, "--step", step, "--optimization", opt, "--precision", prec], name)
     else:
         ok = run([sys.executable, HARNESS, "--setting", setting] + harness_args, name)
     if ok:
