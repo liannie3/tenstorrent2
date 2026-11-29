@@ -78,7 +78,7 @@ def hw_monitor():
     config.BENCH_DIR.mkdir(parents = True, exist_ok = True) #create benchmarking/ folder if missing
     log_path = config.BENCH_DIR / f"{name}.csv" #write to tt_smi.csv vs log files in CUDA
 
-     if not log_path.exists(): #write the csv header once the first time the file is made
+    if not log_path.exists(): #write the csv header once the first time the file is made
         with open(log_path, "w") as log:
             log.write(TT_SMI_FIELDS + "\n")
     else:
@@ -86,7 +86,7 @@ def hw_monitor():
         if lines and lines[0].strip() != TT_SMI_FIELDS: #file from before a column was added: swap in the new header, older lines just have the new columns empty
             lines[0] = TT_SMI_FIELDS + "\n"
             log_path.write_text("".join(lines))
-                
+
     with open(log_path, "a") as log:
         proc = subprocess.Popen(cmd, stdout = log)
         try:
