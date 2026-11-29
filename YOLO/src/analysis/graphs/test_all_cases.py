@@ -7,7 +7,17 @@ import argparse
 import subprocess #runs the harness / stage share
 from pathlib import Path
 
-#tests all possible combinations of relevenat inputs to harness and analysis funcs (HW, LATENCY, PROFLING METRICS)
+#NOTE: GOAL is to fill benchmarking/ with every run the graphs notebook needs, for every combination of the lists below
+#      runs ONE AT A TIME (nothing shares the card or a tt-smi window), and skips any combination that's already
+#      in the logs, so rerunning this only fills the gaps and never adds the same run twice
+#      order: latency + e2e first (fast), then stage share, then hardware (slow), so the quick graphs work early
+#NOTE: TT always runs bf16 (the harness has no --precision), PRECISIONS is only used to match the precision column in the logs
+#NOTE: no nsys on TT, the stage share runs tracy itself (host run + card profiler run)
+#NOTE: the card is used by every run, check nobody else is using it before starting, and tracy runs are CPU heavy
+#NOTE: any run still going after its TIME_LIMIT_MIN is stopped and marked FAILED (TIMED OUT) so one hang can't block the rest
+#      it stops the run AND everything the run started (tracy, the harness under stage share), nothing else on the machine
+#      it asks them to stop first, and only force kills whatever is still running 30 s later. nothing is deleted
+#LOCATION: YOLO/src/analysis/graphs/fill_logs.py (next to the graphs notebook)
 #USAGE: python fill_logs.py --dry_run     list what would run, run nothing
 #       python fill_logs.py               run everything that's missing (leave it in tmux)
 
@@ -41,6 +51,10 @@ def read(name):
 #helper func that is True when a run with these settings is already in the logs
 def done(setting, b, step, opt, prec):
     if setting == "stage_share":
+        #NOTE: also needs this run's tracy folders (the tracy timeline in the notebook reads them), older runs don't have them
+        tracy = BENCH_DIR / f"tracy_e2e_b{b}_opt{opt}_{prec}_host" / ".logs" / "tracy_ops_data.csv"
+        if not tracy.exists():
+            return False
         for r in read("stage_share.csv"):
             if (r.get("batch_size") == str(b) and r.get("step") == str(step)
                     and r.get("optimization") == str(opt) and r.get("precision") == prec):
@@ -110,6 +124,8 @@ for setting in SETTINGS:
         for opt in OPTIMIZATIONS:
             for step in STEPS:
                 for b in BATCH_SIZES:
+                    if opt == 2 and b == 32: #opt 2 runs out of L1 memory at batch 32, it fails every time
+                        continue
                     if not done(setting, b, step, opt, prec):
                         todo.append((setting, b, step, opt, prec))
 
