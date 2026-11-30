@@ -33,6 +33,11 @@ bool diagnostics_enabled() {
   return value != nullptr && std::string(value) == "1";
 }
 
+bool host_normalization_enabled() {
+  const char* value = std::getenv("RAG_TT_METAL_HOST_NORMALIZATION");
+  return value != nullptr && std::string(value) == "1";
+}
+
 struct ScoreDiagnostics {
   float fp32_score = 0.0F;
   float bf16_inputs_fp32_accumulation_score = 0.0F;
@@ -82,8 +87,10 @@ class PersistentDeviceSearch {
   PersistentDeviceSearch(
       const rag::Bank& bank,
       const float threshold,
-      const std::shared_ptr<distributed::MeshDevice>& mesh_device)
-      : mesh_device_(mesh_device) {
+      const std::shared_ptr<distributed::MeshDevice>& mesh_device,
+      const bool use_host_normalization)
+      : mesh_device_(mesh_device),
+        use_host_normalization_(use_host_normalization) {
   constexpr std::uint32_t m = TILE_HEIGHT;
   constexpr std::uint32_t k = rag::kTextDim;
   const std::uint32_t n = round_up(bank.size(), TILE_WIDTH);
@@ -134,6 +141,12 @@ class PersistentDeviceSearch {
       query_config,
       tile_local_config,
       mesh_device.get());
+  if (!use_host_normalization_) {
+    raw_query_buffer_ = distributed::MeshBuffer::create(
+        query_config,
+        tile_local_config,
+        mesh_device.get());
+  }
   bank_buffer_ = distributed::MeshBuffer::create(
       bank_config,
       tile_local_config,
@@ -153,6 +166,68 @@ class PersistentDeviceSearch {
   constexpr std::uint32_t candidate_cb = tt::CBIndex::c_2;
   constexpr std::uint32_t scores_cb = tt::CBIndex::c_16;
   const std::string kernel_root = RAG_TT_KERNEL_ROOT;
+  if (!use_host_normalization_) {
+    Program normalization_program;
+    const CoreCoord normalization_core{0, 0};
+    CreateCircularBuffer(
+        normalization_program,
+        normalization_core,
+        CircularBufferConfig(kt * tile_bytes, {{query_cb, format}})
+            .set_page_size(query_cb, tile_bytes));
+    CreateCircularBuffer(
+        normalization_program,
+        normalization_core,
+        CircularBufferConfig(tile_bytes, {{bank_cb, format}})
+            .set_page_size(bank_cb, tile_bytes));
+    CreateCircularBuffer(
+        normalization_program,
+        normalization_core,
+        CircularBufferConfig(2 * tile_bytes, {{scores_cb, format}})
+            .set_page_size(scores_cb, tile_bytes));
+
+    std::vector<std::uint32_t> normalization_reader_args;
+    TensorAccessorArgs(*raw_query_buffer_).append_to(normalization_reader_args);
+    const auto normalization_reader = CreateKernel(
+        normalization_program,
+        kernel_root + "/reader_normalize.cpp",
+        normalization_core,
+        DataMovementConfig{
+            .processor = DataMovementProcessor::RISCV_1,
+            .noc = NOC::RISCV_1_default,
+            .compile_args = normalization_reader_args});
+
+    std::vector<std::uint32_t> normalization_writer_args;
+    TensorAccessorArgs(*query_buffer_).append_to(normalization_writer_args);
+    const auto normalization_writer = CreateKernel(
+        normalization_program,
+        kernel_root + "/writer_normalize.cpp",
+        normalization_core,
+        DataMovementConfig{
+            .processor = DataMovementProcessor::RISCV_0,
+            .noc = NOC::RISCV_0_default,
+            .compile_args = normalization_writer_args});
+    CreateKernel(
+        normalization_program,
+        kernel_root + "/compute_normalize.cpp",
+        normalization_core,
+        ComputeConfig{
+            .math_fidelity = MathFidelity::HiFi4,
+            .fp32_dest_acc_en = true,
+            .math_approx_mode = false,
+            .compile_args = {kt}});
+    SetRuntimeArgs(
+        normalization_program,
+        normalization_reader,
+        normalization_core,
+        {runtime_address(raw_query_buffer_->address()), kt});
+    SetRuntimeArgs(
+        normalization_program,
+        normalization_writer,
+        normalization_core,
+        {runtime_address(query_buffer_->address()), kt});
+    normalization_workload_.add_program(
+        device_range, std::move(normalization_program));
+  }
   for (std::uint32_t worker = 0; worker < active_cores; ++worker) {
     const CoreCoord core{worker % grid.x, worker / grid.x};
     const rag::tt_metal::WorkRange tile_range = tile_ranges[worker];
@@ -280,23 +355,33 @@ class PersistentDeviceSearch {
   reduction_workload_.add_program(device_range, std::move(reduction_program));
   persistent_device_bytes_ = bank_config.size;
   workspace_bytes_ = query_config.size + candidate_config.size + result_config.size;
+  if (!use_host_normalization_) {
+    workspace_bytes_ += query_config.size;
+  }
   }
 
   rag::tt_metal::CompactResult execute(
-      const std::vector<float>& normalized_query) {
+      const std::vector<float>& query) {
     constexpr std::uint32_t m = TILE_HEIGHT;
     constexpr std::uint32_t k = rag::kTextDim;
     constexpr std::uint32_t result_page_words = 8U;
     std::vector<bfloat16> query_matrix(
         static_cast<std::size_t>(m) * k, 0.0F);
     for (std::uint32_t column = 0; column < k; ++column) {
-      query_matrix[column] = bfloat16(normalized_query[column]);
+      query_matrix[column] = bfloat16(query[column]);
     }
     query_matrix = tilize_nfaces(query_matrix, m, k);
 
     auto& queue = mesh_device_->mesh_command_queue();
+    const auto upload_buffer = use_host_normalization_
+        ? query_buffer_
+        : raw_query_buffer_;
     distributed::EnqueueWriteMeshBuffer(
-        queue, query_buffer_, query_matrix, false);
+        queue, upload_buffer, query_matrix, false);
+    if (!use_host_normalization_) {
+      distributed::EnqueueMeshWorkload(
+          queue, normalization_workload_, false);
+    }
     distributed::EnqueueMeshWorkload(queue, scoring_workload_, false);
     distributed::EnqueueMeshWorkload(queue, reduction_workload_, false);
   std::vector<std::uint32_t> result_words(result_page_words, 0U);
@@ -329,10 +414,13 @@ class PersistentDeviceSearch {
 
  private:
   std::shared_ptr<distributed::MeshDevice> mesh_device_;
+  bool use_host_normalization_ = false;
+  std::shared_ptr<distributed::MeshBuffer> raw_query_buffer_;
   std::shared_ptr<distributed::MeshBuffer> query_buffer_;
   std::shared_ptr<distributed::MeshBuffer> bank_buffer_;
   std::shared_ptr<distributed::MeshBuffer> candidate_buffer_;
   std::shared_ptr<distributed::MeshBuffer> result_buffer_;
+  distributed::MeshWorkload normalization_workload_;
   distributed::MeshWorkload scoring_workload_;
   distributed::MeshWorkload reduction_workload_;
   std::size_t persistent_device_bytes_ = 0;
@@ -348,6 +436,7 @@ struct TtMetalSearcher::Impl {
   float threshold;
   std::shared_ptr<distributed::MeshDevice> device;
   std::unique_ptr<PersistentDeviceSearch> persistent_search;
+  bool use_host_normalization = false;
   bool score_diagnostics = false;
   std::size_t diagnostic_query_index = 0;
 
@@ -355,12 +444,13 @@ struct TtMetalSearcher::Impl {
       : bank(source_bank),
         threshold(configured_threshold),
         device(distributed::MeshDevice::create_unit_mesh(0)),
+        use_host_normalization(host_normalization_enabled()),
         score_diagnostics(diagnostics_enabled()) {
     if (!std::isfinite(threshold) || threshold < -1.0F || threshold > 1.0F) {
       throw std::invalid_argument("threshold must be finite and in [-1, 1]");
     }
     persistent_search = std::make_unique<PersistentDeviceSearch>(
-        bank, threshold, device);
+        bank, threshold, device, use_host_normalization);
     if (score_diagnostics) {
       std::cerr
           << "tt_metal_score_diagnostic,query_index,id,fp32_score,"
@@ -377,8 +467,15 @@ struct TtMetalSearcher::Impl {
   }
 
   Match execute(const std::vector<float>& query) {
-    const auto normalized = normalize_query(query);
-    const auto compact = persistent_search->execute(normalized);
+    std::vector<float> normalized;
+    const std::vector<float>* device_input = &query;
+    if (use_host_normalization || score_diagnostics) {
+      normalized = normalize_query(query);
+      if (use_host_normalization) {
+        device_input = &normalized;
+      }
+    }
+    const auto compact = persistent_search->execute(*device_input);
     if (score_diagnostics) {
       const auto diagnostic =
           calculate_score_diagnostics(bank, normalized, compact.id);
