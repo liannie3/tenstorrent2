@@ -6,10 +6,11 @@ import time
 #helper function that pulls the info out of a tt_smi.csv line
 #NOTE: columns are TT_SMI_FIELDS from xla_yolo/hardware.py: time,power_w,board_power_w,aiclk_mhz,voltage_v,current_a,asic_temp_c
 def parse(line):
-    t, power_w, board_power_w, aiclk_mhz, voltage_v, current_a, asic_temp_c = (float(v) for v in line.strip().split(",")[:7]) #NOTE: newer rows also have gddr temps + fan rpm after these, not used in this report    power = {"power": power_w, "board_power": board_power_w} #watts, tt-smi's power reading (TDP telemetry) and the whole card's input power
+    t, power_w, board_power_w, aiclk_mhz, voltage_v, current_a, asic_temp_c = (float(v) for v in line.strip().split(",")[:7]) #NOTE: newer rows also have gddr temps + fan rpm after these, not used in this report
+    power = {"power": power_w, "board_power": board_power_w} #watts, tt-smi's power reading (TDP telemetry) and the whole card's input power
     temp = {"asic": asic_temp_c} #degrees C
     return power, temp, aiclk_mhz, voltage_v, current_a #returns power, temp, and the card's AI clock, core voltage and current
-
+    
 #helper function that prints average and max of every reading inside one window [start, end]
 #NOTE: readings is the list of (time stamp, line) read from tt_smi.csv
 def report(title, start, end, readings):
