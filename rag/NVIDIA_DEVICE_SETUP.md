@@ -80,29 +80,36 @@ Available backends are:
 
 ## 4. Smoke test
 
-Generate the small functional fixture explicitly. The default generator now creates the
-3,400-entry baseline and is unnecessarily large for a smoke test:
+For a short recorded demo, run the optimized BF16 implementation with the shared
+8-entry/8-query fixture. This intentionally disables telemetry and uses one warmup,
+one measured iteration, and one trial. It still runs the quality gate and prints all
+four benchmark validation checks:
+
+```bash
+python tools/demo_smoke.py nvidia
+```
+
+Use `--rag-bench /path/to/rag_bench` when the executable is not in
+`build-cuda/rag_bench`. The script expands to the following two commands:
 
 ```bash
 python tools/generate_corpus.py \
-  --output bench_data/smoke-8 --entries 8
-```
+  --output bench_data/smoke-8 --entries 8 --query-count 8
 
-```bash
 python tools/bench_harness.py \
   --rag-bench build-cuda/rag_bench \
   --bank bench_data/smoke-8/bank.bin \
   --queries bench_data/smoke-8/queries.f32 \
   --expected bench_data/smoke-8/expected.json \
-  --backends cpu,cuda-reference,cuda-optimized,cuda-optimized:bf16 \
+  --backends cuda-optimized:bf16 \
   --batches 1 --warmup 1 --iters 1 --trials 1 \
-  --telemetry-provider jetson \
-  --telemetry-power-rail VDD_GPU_SOC \
-  --run-kind smoke
+  --telemetry-provider none \
+  --results results/demo-smoke-nvidia
 ```
 
-Use `--telemetry-provider nvidia` instead of `jetson` on systems where `nvidia-smi`
-reports temperature, power, clocks, utilization, and thermal slowdown state. Inspect
+This is a functional demonstration, not a publishable performance measurement. For a
+telemetry smoke check, use `--telemetry-provider jetson` (or `nvidia` on systems where
+`nvidia-smi` supplies the metrics) with the expanded harness command. Inspect
 `rag_telemetry.csv` for sampling errors before starting the retained campaign.
 On Jetson, the same run also writes every power rail present in each `tegrastats`
 sample to `rag_power_rails.csv`; no per-rail benchmark reruns are required.

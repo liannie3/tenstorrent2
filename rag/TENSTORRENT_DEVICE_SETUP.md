@@ -110,7 +110,43 @@ Keep these artifacts distinct:
 
 Padded entries are storage only and must always be excluded from top-1 selection.
 
-## 6. TT-NN reference smoke test
+## 6. Demo smoke tests
+
+For a short recorded demo of the optimized implementation, use the same
+8-entry/8-query workload shape as NVIDIA. This disables telemetry and uses one warmup,
+one measured iteration, and one trial, while retaining the quality gate and the four
+printed benchmark validation checks:
+
+```bash
+python tools/demo_smoke.py tenstorrent
+```
+
+Use `--rag-bench /path/to/rag_bench` when the executable is not in
+`build-tt-metal/rag_bench`. The script expands to:
+
+```bash
+python tools/generate_corpus.py \
+  --output bench_data/smoke-8 --entries 8 --query-count 8
+
+python tools/bench_harness.py \
+  --rag-bench build-tt-metal/rag_bench \
+  --bank bench_data/smoke-8/bank.bin \
+  --queries bench_data/smoke-8/queries.f32 \
+  --expected bench_data/smoke-8/expected.json \
+  --backends tt-metal-optimized:bf16 \
+  --batches 1 --warmup 1 --iters 1 --trials 1 \
+  --telemetry-provider none \
+  --results results/demo-smoke-tenstorrent
+```
+
+This is a functional demonstration, not a publishable performance measurement. The
+optimized backend must be built with `RAG_ENABLE_TT_METAL=ON`. A failed quality gate is
+a real demo failure and must not be bypassed by increasing `--score-tolerance`. When
+`TT_METAL_HOME` is set, the wrapper launches the harness from that directory for the
+v0.80 runtime's relative `soc_descriptors` lookup; all input and output paths passed to
+the harness remain absolute.
+
+### TT-NN reference smoke test
 
 The repository contains the resident-bank implementation in
 `rag/tools/ttnn_backend.py`, a `rag_bench`-compatible adapter in
@@ -132,12 +168,12 @@ Run the adapter through the normal harness with:
 python tools/bench_harness.py \
   --rag-bench build/rag_bench \
   --ttnn-bench tools/ttnn_bench.py \
-  --bank bench_data/bank.bin \
-  --queries bench_data/queries.f32 \
-  --expected bench_data/expected.json \
+  --bank bench_data/smoke-8/bank.bin \
+  --queries bench_data/smoke-8/queries.f32 \
+  --expected bench_data/smoke-8/expected.json \
   --backends ttnn-reference:bf16 \
   --batches 1 --warmup 1 --iters 1 --trials 1 \
-  --results results/smoke-tenstorrent
+  --results results/smoke-tenstorrent-reference
 ```
 
 Its required smoke configuration is:
@@ -148,7 +184,7 @@ batch:   1
 warmup:  1
 iters:   1
 trials:  1
-results: results/smoke-tenstorrent
+results: results/smoke-tenstorrent-reference
 ```
 
 Do not begin retained performance testing until top-1, gate, score-error, exact-tie,
