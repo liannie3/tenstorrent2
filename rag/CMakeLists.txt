@@ -120,6 +120,10 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_SOURCE_DIR}/tests/test_tt_metal_model.py)
     add_test(
+      NAME tt_metal_qualification_tools
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_SOURCE_DIR}/tests/test_tt_qualification.py)
+    add_test(
       NAME telemetry_tools
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_SOURCE_DIR}/tests/test_telemetry.py)
