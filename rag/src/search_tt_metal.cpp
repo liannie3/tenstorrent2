@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -25,6 +27,36 @@ namespace {
 
 using namespace tt::constants;
 using namespace tt::tt_metal;
+
+bool diagnostics_enabled() {
+  const char* value = std::getenv("RAG_TT_METAL_SCORE_DIAGNOSTICS");
+  return value != nullptr && std::string(value) == "1";
+}
+
+struct ScoreDiagnostics {
+  float fp32_score = 0.0F;
+  float bf16_inputs_fp32_accumulation_score = 0.0F;
+};
+
+ScoreDiagnostics calculate_score_diagnostics(
+    const rag::Bank& bank,
+    const std::vector<float>& normalized_query,
+    const std::uint32_t id) {
+  if (id >= bank.size()) {
+    throw std::out_of_range("diagnostic result id is outside the bank");
+  }
+
+  ScoreDiagnostics result;
+  const float* key =
+      bank.keys() + static_cast<std::size_t>(id) * rag::kTextDim;
+  for (std::size_t dimension = 0; dimension < rag::kTextDim; ++dimension) {
+    result.fp32_score += normalized_query[dimension] * key[dimension];
+    result.bf16_inputs_fp32_accumulation_score +=
+        static_cast<float>(bfloat16(normalized_query[dimension])) *
+        static_cast<float>(bfloat16(key[dimension]));
+  }
+  return result;
+}
 
 std::uint32_t round_up(
     const std::uint32_t value, const std::uint32_t alignment) {
@@ -275,13 +307,22 @@ struct TtMetalSearcher::Impl {
   const Bank& bank;
   float threshold;
   std::shared_ptr<distributed::MeshDevice> device;
+  bool score_diagnostics = false;
+  std::size_t diagnostic_query_index = 0;
 
   Impl(const Bank& source_bank, const float configured_threshold)
       : bank(source_bank),
         threshold(configured_threshold),
-        device(distributed::MeshDevice::create_unit_mesh(0)) {
+        device(distributed::MeshDevice::create_unit_mesh(0)),
+        score_diagnostics(diagnostics_enabled()) {
     if (!std::isfinite(threshold) || threshold < -1.0F || threshold > 1.0F) {
       throw std::invalid_argument("threshold must be finite and in [-1, 1]");
+    }
+    if (score_diagnostics) {
+      std::cerr
+          << "tt_metal_score_diagnostic,query_index,id,fp32_score,"
+             "bf16_inputs_fp32_accumulation_score,device_score,"
+             "bf16_input_error,device_pipeline_error\n";
     }
   }
 
@@ -295,6 +336,23 @@ struct TtMetalSearcher::Impl {
     const auto normalized = normalize_query(query);
     const auto compact =
         run_device_search(bank, normalized, threshold, device);
+    if (score_diagnostics) {
+      const auto diagnostic =
+          calculate_score_diagnostics(bank, normalized, compact.id);
+      std::cerr << std::setprecision(9)
+                << "tt_metal_score_diagnostic," << diagnostic_query_index++
+                << ',' << compact.id << ',' << diagnostic.fp32_score << ','
+                << diagnostic.bf16_inputs_fp32_accumulation_score << ','
+                << compact.score << ','
+                << std::abs(
+                       diagnostic.bf16_inputs_fp32_accumulation_score -
+                       diagnostic.fp32_score)
+                << ','
+                << std::abs(
+                       compact.score -
+                       diagnostic.bf16_inputs_fp32_accumulation_score)
+                << '\n';
+    }
     return tt_metal::decode_result(compact, bank.size());
   }
 };
