@@ -25,13 +25,22 @@ args = parser.parse_args()
 
 #temporarily override the config.py file's settings for this run only (same as the harness main.py does from its own args)
 #NOTE: for the subset consistency check keep everything but --step the same on both files
-config.DTYPE = torch.bfloat16
-config.STEP = args.step
+from argparse import Namespace
 
-results = main("profile", config.IMG_DIR, args.batch_size, args.step) #one list of per image detections per batch
+#ai_nn_yolo's main() takes its own argparse args, so build them here
+#NOTE: "latency" is the setting that returns detections (from its last pass, the unsynchronized end to end run)
+results = main(Namespace(setting = "latency", batch_size = args.batch_size, step = args.step))
+if results is None:
+    sys.exit("NO DETECTIONS RETURNED, check what run_pipeline in ai_nn_yolo/run.py returns")
 
-#flatten batches into one detection tensor per image (rows: x1, y1, x2, y2, confidence, class)
-dets = [d.float().cpu() for batch in results for d in batch]
+#flatten into one detection tensor per image (rows: x1, y1, x2, y2, confidence, class)
+#NOTE: works whether run_pipeline returns one list per batch or one tensor per image
+dets = []
+for item in results:
+    if torch.is_tensor(item):
+        dets.append(item.float().cpu())
+    else:
+        dets.extend(d.float().cpu() for d in item)
 #the harness runs img_paths[::step] in order and only drops the last partial batch, so detection i belongs to name i
 names = [p.name for p in load_image_path(config.IMG_DIR)[::args.step]][:len(dets)]
 
