@@ -83,3 +83,6 @@ if __name__ == "__main__":
     config.STEP = args.step
     config.OPTIMIZATION = args.optimization
     main(args.setting, config.IMG_DIR, args.batch_size, args.step)
+
+    sys.stderr.flush()
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
