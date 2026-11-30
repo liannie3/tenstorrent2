@@ -11,6 +11,7 @@ import platform
 import statistics
 import struct
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -572,15 +573,36 @@ def main() -> int:
         f"intended_measured_queries={intended_measured_queries}"
     )
 
-    quality_rows = [
-        evaluate_backend(
+    print("\n" + "=" * 78)
+    print("RAG BENCHMARK RUN")
+    print("=" * 78)
+    print(f"Workload: {workload_detail}")
+    print(f"Results:  {arguments.results}")
+    print("[Phase 1/3] Correctness qualification", flush=True)
+
+    quality_rows = []
+    for index, spec in enumerate(backend_specs, start=1):
+        print(
+            f"  [{index}/{len(backend_specs)}] Running CPU-reference quality gate "
+            f"for {spec} (backend initialization may take time)...",
+            flush=True,
+        )
+        quality_start = time.perf_counter()
+        quality = evaluate_backend(
             arguments.rag_bench, arguments.bank, arguments.queries,
             arguments.expected, spec,
             score_tolerance=arguments.score_tolerance,
             backend_executables=backend_executables,
         )
-        for spec in backend_specs
-    ]
+        quality_rows.append(quality)
+        quality_status = "PASS" if quality["passed"] == "true" else "FAIL"
+        print(
+            f"      {quality_status} in {time.perf_counter() - quality_start:.1f}s: "
+            f"top1={quality['top1_agreement_pct']}% "
+            f"gate={quality['gate_agreement_pct']}% "
+            f"max_abs_error={quality['max_abs_score_error']}",
+            flush=True,
+        )
     write_csv(arguments.results / "rag_quality_gate.csv", QUALITY_FIELDS, quality_rows)
 
     application_rows = []
@@ -591,9 +613,10 @@ def main() -> int:
     cuda_timing_enabled = False
     nvtx_enabled = False
     completed_trials = 0
+    print("[Phase 2/3] Warmup and measured benchmark trials", flush=True)
     for backend_spec, quality in zip(backend_specs, quality_rows):
         if quality["passed"] != "true":
-            print(f"skipping {backend_spec}: quality gate failed")
+            print(f"  SKIP {backend_spec}: quality gate failed", flush=True)
             continue
         backend, precision = parse_backend(backend_spec)
         for batch in batches:
@@ -601,10 +624,13 @@ def main() -> int:
             records = []
             for trial in range(1, arguments.trials + 1):
                 print(
-                    f"running {backend_spec} batch={batch} "
-                    f"trial={trial}/{arguments.trials}",
+                    f"  START {backend_spec} batch={batch} "
+                    f"trial={trial}/{arguments.trials} "
+                    f"(initialize -> warmup x{arguments.warmup} -> "
+                    f"measure x{arguments.iters})...",
                     flush=True,
                 )
+                trial_start = time.perf_counter()
                 sampler = None
                 if arguments.telemetry_provider != "none":
                     sampler = TelemetrySampler(
@@ -649,6 +675,12 @@ def main() -> int:
                 for record in trial_records:
                     record["_trial"] = str(trial)
                 records.extend(trial_records)
+                print(
+                    f"  DONE  {backend_spec} batch={batch} "
+                    f"trial={trial}/{arguments.trials} in "
+                    f"{time.perf_counter() - trial_start:.1f}s",
+                    flush=True,
+                )
             cuda_timing_enabled = cuda_timing_enabled or any(
                 row.get("cuda_timing_enabled") in {"1", "true", "True"}
                 for row in records
@@ -744,6 +776,8 @@ def main() -> int:
                 records, backend, precision, batch, static_sizes["Bank entries"]
             ))
 
+    print("[Phase 3/3] Aggregating metrics and writing artifacts...", flush=True)
+    aggregate_start = time.perf_counter()
     thermal_rows = summarize_telemetry(telemetry_samples)
     energy_by_configuration = {
         (row["Platform"], row["Type"], str(row["Batch"])): row["Measured energy J"]
@@ -854,7 +888,11 @@ def main() -> int:
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8", newline="\n",
     )
-    print(f"wrote benchmark results to {arguments.results}")
+    print(
+        f"  DONE  Wrote benchmark artifacts to {arguments.results} in "
+        f"{time.perf_counter() - aggregate_start:.1f}s",
+        flush=True,
+    )
     expected_configurations = len(backend_specs) * len(batches)
     expected_trials = expected_configurations * arguments.trials
     application_all_rows = sum(

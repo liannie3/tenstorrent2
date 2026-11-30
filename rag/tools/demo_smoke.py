@@ -6,6 +6,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -99,8 +100,25 @@ def main() -> int:
             f"rag_bench does not exist: {executable}; build it, export RAG_BUILD, "
             "or pass --rag-bench /path/to/rag_bench"
         )
+    print("\n[Demo 1/2] Generating deterministic smoke fixture...", flush=True)
+    generate_start = time.perf_counter()
     subprocess.run(generate, cwd=RAG_ROOT, check=True)
+    print(
+        f"[Demo 1/2] Fixture ready in {time.perf_counter() - generate_start:.1f}s",
+        flush=True,
+    )
+    print(
+        "[Demo 2/2] Starting validation-gated benchmark "
+        "(the accelerator initializes first)...",
+        flush=True,
+    )
+    benchmark_start = time.perf_counter()
     subprocess.run(benchmark, cwd=benchmark_cwd, check=True)
+    print(
+        f"[Demo 2/2] Benchmark complete in "
+        f"{time.perf_counter() - benchmark_start:.1f}s",
+        flush=True,
+    )
     return 0
 
 
