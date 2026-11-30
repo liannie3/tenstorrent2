@@ -225,9 +225,12 @@ def print_validation_checks(
 ) -> None:
     """Print the four post-run validation checks required by the benchmark contract."""
 
+    separator = "-" * 78
+
     def emit(index: int, name: str, passed: bool, detail: str) -> None:
         status = "PASS" if passed else "FAIL"
-        print(f"[{status}] {index}/4 {name}: {detail}")
+        print(f"[{status}] {index}/4 {name}:")
+        print(f"             {detail}")
 
     correctness_valid = bool(quality_rows) and all(
         row["passed"] == "true" for row in quality_rows
@@ -243,11 +246,23 @@ def print_validation_checks(
         for row in quality_rows
     ) or "no backend quality results"
 
-    print("\nBenchmark validation checks")
-    emit(1, "Input validity", input_valid, input_detail)
-    emit(2, "Workload size and parameters", workload_valid, workload_detail)
-    emit(3, "Output correctness vs CPU", correctness_valid, correctness_detail)
-    emit(4, "Output validity", output_valid, output_detail)
+    checks = (
+        (1, "Input validity", input_valid, input_detail),
+        (2, "Workload size and parameters", workload_valid, workload_detail),
+        (3, "Output correctness vs CPU", correctness_valid, correctness_detail),
+        (4, "Output validity", output_valid, output_detail),
+    )
+
+    print(f"\n{separator}")
+    print("BENCHMARK VALIDATION CHECKS")
+    print(separator)
+    for index, name, passed, detail in checks:
+        emit(index, name, passed, detail)
+    passed_count = sum(passed for _, _, passed, _ in checks)
+    overall = "PASS" if passed_count == len(checks) else "FAIL"
+    print(separator)
+    print(f"OVERALL: {overall} ({passed_count}/{len(checks)} checks passed)")
+    print(separator)
 
 
 def hardware_row(
