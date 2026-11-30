@@ -216,6 +216,13 @@ rag::tt_metal::CompactResult run_device_search(
         core,
         ComputeConfig{
             .math_fidelity = MathFidelity::HiFi4,
+            // A 2048-element dot product spans 64 K tiles. Keeping Dst in
+            // BF16 rounds every partial accumulation and produced up to
+            // 0.0267 absolute score error on the p150a. Accumulate the
+            // partial products in FP32 and convert only once when packing
+            // the final BF16 score tile.
+            .fp32_dest_acc_en = true,
+            .math_approx_mode = false,
             .compile_args = {mt, kt, local_nt}});
 
     SetRuntimeArgs(
