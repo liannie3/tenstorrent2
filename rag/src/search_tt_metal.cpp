@@ -373,7 +373,7 @@ class PersistentDeviceSearch {
     query_matrix = tilize_nfaces(query_matrix, m, k);
 
     auto& queue = mesh_device_->mesh_command_queue();
-    const auto upload_buffer = use_host_normalization_
+    auto& upload_buffer = use_host_normalization_
         ? query_buffer_
         : raw_query_buffer_;
     distributed::EnqueueWriteMeshBuffer(
