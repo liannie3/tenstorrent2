@@ -40,11 +40,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    executable = (args.rag_bench or (
-        RAG_ROOT
+    environment_build = os.environ.get("RAG_BUILD")
+    default_build = (
+        Path(environment_build)
+        if environment_build
+        else RAG_ROOT
         / ("build-cuda" if args.platform == "nvidia" else "build-tt-metal")
-        / "rag_bench"
-    )).resolve()
+    )
+    executable = (args.rag_bench or default_build / "rag_bench").resolve()
     data = args.data.resolve()
     results = (
         args.results or RAG_ROOT / "results" / f"demo-smoke-{args.platform}"
@@ -93,7 +96,8 @@ def main() -> int:
 
     if not executable.is_file():
         parser.error(
-            f"rag_bench does not exist: {executable}; build it or pass --rag-bench"
+            f"rag_bench does not exist: {executable}; build it, export RAG_BUILD, "
+            "or pass --rag-bench /path/to/rag_bench"
         )
     subprocess.run(generate, cwd=RAG_ROOT, check=True)
     subprocess.run(benchmark, cwd=benchmark_cwd, check=True)

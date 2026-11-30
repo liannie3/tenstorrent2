@@ -118,11 +118,16 @@ one measured iteration, and one trial, while retaining the quality gate and the 
 printed benchmark validation checks:
 
 ```bash
+# From the rag directory:
 python tools/demo_smoke.py tenstorrent
+
+# From the repository root:
+python rag/tools/demo_smoke.py tenstorrent
 ```
 
 Use `--rag-bench /path/to/rag_bench` when the executable is not in
-`build-tt-metal/rag_bench`. The script expands to:
+`build-tt-metal/rag_bench`, or export `RAG_BUILD` with the build-directory path. The
+script expands to:
 
 ```bash
 python tools/generate_corpus.py \
@@ -189,6 +194,33 @@ results: results/smoke-tenstorrent-reference
 
 Do not begin retained performance testing until top-1, gate, score-error, exact-tie,
 padding, and threshold-boundary tests pass.
+
+### Diagnose TT-Metal score error
+
+The optimized backend has an opt-in score-attribution mode. It does not change the
+device result or the benchmark CSV stream; diagnostic rows are written to stderr.
+Run it only for correctness investigation, never for retained measurements:
+
+```bash
+cd "$TT_METAL_HOME"
+RAG_TT_METAL_SCORE_DIAGNOSTICS=1 \
+  "$RAG_ROOT/build-tt-metal/rag_bench" \
+  "$RAG_ROOT/bench_data/sweep/entries-3400/bank.bin" \
+  "$RAG_ROOT/bench_data/sweep/entries-3400/queries.f32" \
+  "$RAG_ROOT/bench_data/sweep/entries-3400/expected.json" \
+  --backend tt-metal-optimized --precision bf16 \
+  --batch 1 --warmup 0 --iters 1 \
+  > "$RAG_ROOT/results/tt-metal-score-diagnostic.csv" \
+  2> "$RAG_ROOT/results/tt-metal-score-diagnostic.stderr.csv"
+```
+
+Each diagnostic row reports the selected ID and three scores: the FP32 host dot
+product, a host dot product with both inputs converted through the pinned SDK's BF16
+type and accumulated in FP32, and the compact device score. `bf16_input_error`
+attributes error to input conversion; `device_pipeline_error` covers device matmul,
+score packing, local/global reduction, and result encoding. Preserve the complete
+stderr artifact together with the SDK revision and runtime grid before changing
+precision or math-fidelity settings.
 
 ## 7. Thermal telemetry
 

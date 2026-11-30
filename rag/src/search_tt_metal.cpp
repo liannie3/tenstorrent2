@@ -77,22 +77,19 @@ std::uint32_t float_bits(const float value) {
   return bits;
 }
 
-rag::tt_metal::CompactResult run_device_search(
-    const rag::Bank& bank,
-    const std::vector<float>& normalized_query,
-    const float threshold,
-    const std::shared_ptr<distributed::MeshDevice>& mesh_device) {
+class PersistentDeviceSearch {
+ public:
+  PersistentDeviceSearch(
+      const rag::Bank& bank,
+      const float threshold,
+      const std::shared_ptr<distributed::MeshDevice>& mesh_device)
+      : mesh_device_(mesh_device) {
   constexpr std::uint32_t m = TILE_HEIGHT;
   constexpr std::uint32_t k = rag::kTextDim;
   const std::uint32_t n = round_up(bank.size(), TILE_WIDTH);
   const std::uint32_t mt = m / TILE_HEIGHT;
   const std::uint32_t kt = k / TILE_WIDTH;
   const std::uint32_t global_nt = n / TILE_WIDTH;
-
-  std::vector<bfloat16> query_matrix(static_cast<std::size_t>(m) * k, 0.0F);
-  for (std::uint32_t column = 0; column < k; ++column) {
-    query_matrix[column] = bfloat16(normalized_query[column]);
-  }
 
   // B is KxN: each column is one normalized bank key. Padding columns are
   // zero but are excluded from host-side selection by bank.size().
@@ -105,11 +102,8 @@ rag::tt_metal::CompactResult run_device_search(
     }
   }
 
-  query_matrix = tilize_nfaces(query_matrix, m, k);
   bank_matrix = tilize_nfaces(bank_matrix, k, n);
   auto& queue = mesh_device->mesh_command_queue();
-  distributed::MeshWorkload scoring_workload;
-  distributed::MeshWorkload reduction_workload;
   const distributed::MeshCoordinateRange device_range(mesh_device->shape());
   Program scoring_program;
   Program reduction_program;
@@ -124,33 +118,31 @@ rag::tt_metal::CompactResult run_device_search(
   constexpr std::uint32_t candidate_page_bytes =
       sizeof(rag::tt_metal::DeviceCandidatePage);
   constexpr std::uint32_t result_page_bytes = 32U;
-  constexpr std::uint32_t result_page_words =
-      result_page_bytes / sizeof(std::uint32_t);
   const distributed::DeviceLocalBufferConfig tile_local_config{
       .page_size = tile_bytes, .buffer_type = BufferType::DRAM};
   const distributed::DeviceLocalBufferConfig candidate_local_config{
       .page_size = candidate_page_bytes, .buffer_type = BufferType::DRAM};
   const distributed::ReplicatedBufferConfig query_config{
-      .size = sizeof(bfloat16) * query_matrix.size()};
+      .size = sizeof(bfloat16) * static_cast<std::size_t>(m) * k};
   const distributed::ReplicatedBufferConfig bank_config{
       .size = sizeof(bfloat16) * bank_matrix.size()};
   const distributed::ReplicatedBufferConfig candidate_config{
       .size = candidate_page_bytes * active_cores};
   const distributed::ReplicatedBufferConfig result_config{
       .size = result_page_bytes};
-  auto query_buffer = distributed::MeshBuffer::create(
+  query_buffer_ = distributed::MeshBuffer::create(
       query_config,
       tile_local_config,
       mesh_device.get());
-  auto bank_buffer = distributed::MeshBuffer::create(
+  bank_buffer_ = distributed::MeshBuffer::create(
       bank_config,
       tile_local_config,
       mesh_device.get());
-  auto candidate_buffer = distributed::MeshBuffer::create(
+  candidate_buffer_ = distributed::MeshBuffer::create(
       candidate_config,
       candidate_local_config,
       mesh_device.get());
-  auto result_buffer = distributed::MeshBuffer::create(
+  result_buffer_ = distributed::MeshBuffer::create(
       result_config,
       candidate_local_config,
       mesh_device.get());
@@ -189,8 +181,8 @@ rag::tt_metal::CompactResult run_device_search(
             .set_page_size(candidate_cb, candidate_page_bytes));
 
     std::vector<std::uint32_t> reader_compile_args;
-    TensorAccessorArgs(*query_buffer).append_to(reader_compile_args);
-    TensorAccessorArgs(*bank_buffer).append_to(reader_compile_args);
+    TensorAccessorArgs(*query_buffer_).append_to(reader_compile_args);
+    TensorAccessorArgs(*bank_buffer_).append_to(reader_compile_args);
     const auto reader = CreateKernel(
         scoring_program,
         kernel_root + "/reader_scores.cpp",
@@ -201,7 +193,7 @@ rag::tt_metal::CompactResult run_device_search(
             .compile_args = reader_compile_args});
 
     std::vector<std::uint32_t> writer_compile_args;
-    TensorAccessorArgs(*candidate_buffer).append_to(writer_compile_args);
+    TensorAccessorArgs(*candidate_buffer_).append_to(writer_compile_args);
     const auto writer = CreateKernel(
         scoring_program,
         kernel_root + "/writer_scores.cpp",
@@ -229,14 +221,14 @@ rag::tt_metal::CompactResult run_device_search(
         scoring_program,
         reader,
         core,
-        {runtime_address(query_buffer->address()),
-         runtime_address(bank_buffer->address()), mt, kt, global_nt,
+        {runtime_address(query_buffer_->address()),
+         runtime_address(bank_buffer_->address()), mt, kt, global_nt,
          tile_range.begin, local_nt});
     SetRuntimeArgs(
         scoring_program,
         writer,
         core,
-        {runtime_address(candidate_buffer->address()), worker,
+        {runtime_address(candidate_buffer_->address()), worker,
          tile_range.begin, local_nt, bank.size()});
   }
 
@@ -262,8 +254,8 @@ rag::tt_metal::CompactResult run_device_search(
           {{bank_cb, tt::DataFormat::UInt32}})
           .set_page_size(bank_cb, result_page_bytes));
   std::vector<std::uint32_t> reduction_compile_args;
-  TensorAccessorArgs(*candidate_buffer).append_to(reduction_compile_args);
-  TensorAccessorArgs(*result_buffer).append_to(reduction_compile_args);
+  TensorAccessorArgs(*candidate_buffer_).append_to(reduction_compile_args);
+  TensorAccessorArgs(*result_buffer_).append_to(reduction_compile_args);
   const auto reducer = CreateKernel(
       reduction_program,
       kernel_root + "/reduce_candidates.cpp",
@@ -276,19 +268,40 @@ rag::tt_metal::CompactResult run_device_search(
       reduction_program,
       reducer,
       reduction_core,
-      {runtime_address(candidate_buffer->address()),
-       runtime_address(result_buffer->address()), active_cores,
+      {runtime_address(candidate_buffer_->address()),
+       runtime_address(result_buffer_->address()), active_cores,
        float_bits(threshold), bank.size()});
 
-  distributed::EnqueueWriteMeshBuffer(queue, query_buffer, query_matrix, false);
-  distributed::EnqueueWriteMeshBuffer(queue, bank_buffer, bank_matrix, false);
-  scoring_workload.add_program(device_range, std::move(scoring_program));
-  reduction_workload.add_program(device_range, std::move(reduction_program));
-  distributed::EnqueueMeshWorkload(queue, scoring_workload, false);
-  distributed::EnqueueMeshWorkload(queue, reduction_workload, false);
+  // The bank and programs belong to the backend lifecycle, not a request.
+  // Complete the one-time bank upload before releasing the host packing buffer.
+  distributed::EnqueueWriteMeshBuffer(
+      queue, bank_buffer_, bank_matrix, true);
+  scoring_workload_.add_program(device_range, std::move(scoring_program));
+  reduction_workload_.add_program(device_range, std::move(reduction_program));
+  persistent_device_bytes_ = bank_config.size;
+  workspace_bytes_ = query_config.size + candidate_config.size + result_config.size;
+  }
+
+  rag::tt_metal::CompactResult execute(
+      const std::vector<float>& normalized_query) {
+    constexpr std::uint32_t m = TILE_HEIGHT;
+    constexpr std::uint32_t k = rag::kTextDim;
+    constexpr std::uint32_t result_page_words = 8U;
+    std::vector<bfloat16> query_matrix(
+        static_cast<std::size_t>(m) * k, 0.0F);
+    for (std::uint32_t column = 0; column < k; ++column) {
+      query_matrix[column] = bfloat16(normalized_query[column]);
+    }
+    query_matrix = tilize_nfaces(query_matrix, m, k);
+
+    auto& queue = mesh_device_->mesh_command_queue();
+    distributed::EnqueueWriteMeshBuffer(
+        queue, query_buffer_, query_matrix, false);
+    distributed::EnqueueMeshWorkload(queue, scoring_workload_, false);
+    distributed::EnqueueMeshWorkload(queue, reduction_workload_, false);
   std::vector<std::uint32_t> result_words(result_page_words, 0U);
   distributed::EnqueueReadMeshBuffer(
-      queue, result_words, result_buffer, true);
+      queue, result_words, result_buffer_, true);
   if (result_words[3] != 0U) {
     throw std::runtime_error(
         "device global reduction reported error " +
@@ -304,7 +317,27 @@ rag::tt_metal::CompactResult run_device_search(
       result_words[0], result_words[1], 0.0F};
   std::memcpy(&result.score, &result_words[2], sizeof(result.score));
   return result;
-}
+  }
+
+  std::size_t persistent_device_bytes() const noexcept {
+    return persistent_device_bytes_;
+  }
+
+  std::size_t workspace_bytes() const noexcept {
+    return workspace_bytes_;
+  }
+
+ private:
+  std::shared_ptr<distributed::MeshDevice> mesh_device_;
+  std::shared_ptr<distributed::MeshBuffer> query_buffer_;
+  std::shared_ptr<distributed::MeshBuffer> bank_buffer_;
+  std::shared_ptr<distributed::MeshBuffer> candidate_buffer_;
+  std::shared_ptr<distributed::MeshBuffer> result_buffer_;
+  distributed::MeshWorkload scoring_workload_;
+  distributed::MeshWorkload reduction_workload_;
+  std::size_t persistent_device_bytes_ = 0;
+  std::size_t workspace_bytes_ = 0;
+};
 
 }  // namespace
 
@@ -314,6 +347,7 @@ struct TtMetalSearcher::Impl {
   const Bank& bank;
   float threshold;
   std::shared_ptr<distributed::MeshDevice> device;
+  std::unique_ptr<PersistentDeviceSearch> persistent_search;
   bool score_diagnostics = false;
   std::size_t diagnostic_query_index = 0;
 
@@ -325,6 +359,8 @@ struct TtMetalSearcher::Impl {
     if (!std::isfinite(threshold) || threshold < -1.0F || threshold > 1.0F) {
       throw std::invalid_argument("threshold must be finite and in [-1, 1]");
     }
+    persistent_search = std::make_unique<PersistentDeviceSearch>(
+        bank, threshold, device);
     if (score_diagnostics) {
       std::cerr
           << "tt_metal_score_diagnostic,query_index,id,fp32_score,"
@@ -334,6 +370,7 @@ struct TtMetalSearcher::Impl {
   }
 
   ~Impl() {
+    persistent_search.reset();
     if (device) {
       device->close();
     }
@@ -341,8 +378,7 @@ struct TtMetalSearcher::Impl {
 
   Match execute(const std::vector<float>& query) {
     const auto normalized = normalize_query(query);
-    const auto compact =
-        run_device_search(bank, normalized, threshold, device);
+    const auto compact = persistent_search->execute(normalized);
     if (score_diagnostics) {
       const auto diagnostic =
           calculate_score_diagnostics(bank, normalized, compact.id);
@@ -396,6 +432,13 @@ TimedSearchResult TtMetalSearcher::search_batch_timed(
       query_count * tt::constants::TILE_HEIGHT * kTextDim *
       sizeof(::bfloat16);
   result.timing.d2h_bytes = query_count * 32U;
+  result.timing.persistent_device_bytes =
+      impl_->persistent_search->persistent_device_bytes();
+  result.timing.workspace_bytes =
+      impl_->persistent_search->workspace_bytes();
+  result.timing.peak_device_bytes =
+      result.timing.persistent_device_bytes + result.timing.workspace_bytes;
+  result.timing.device_memory_available = true;
   return result;
 }
 

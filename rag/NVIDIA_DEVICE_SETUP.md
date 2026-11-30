@@ -86,11 +86,16 @@ one measured iteration, and one trial. It still runs the quality gate and prints
 four benchmark validation checks:
 
 ```bash
+# From the rag directory:
 python tools/demo_smoke.py nvidia
+
+# From the repository root:
+python rag/tools/demo_smoke.py nvidia
 ```
 
 Use `--rag-bench /path/to/rag_bench` when the executable is not in
-`build-cuda/rag_bench`. The script expands to the following two commands:
+`build-cuda/rag_bench`, or export `RAG_BUILD` with the build-directory path. The
+script expands to the following two commands:
 
 ```bash
 python tools/generate_corpus.py \
