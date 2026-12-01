@@ -28,9 +28,12 @@ def main() -> int:
     parser.add_argument(
         "--data",
         type=Path,
-        default=RAG_ROOT / "bench_data" / "smoke-8",
-        help="directory for the disposable 8-entry/8-query fixture",
+        help="fixture directory (defaults to bench_data/demo-<entries>)",
     )
+    parser.add_argument("--entries", type=int)
+    parser.add_argument("--query-count", type=int)
+    parser.add_argument("--warmup", type=int)
+    parser.add_argument("--iters", type=int)
     parser.add_argument(
         "--results",
         type=Path,
@@ -40,6 +43,22 @@ def main() -> int:
         "--dry-run", action="store_true", help="print commands without running them"
     )
     args = parser.parse_args()
+    entries = args.entries if args.entries is not None else (
+        100 if args.platform == "nvidia" else 8
+    )
+    query_count = args.query_count if args.query_count is not None else (
+        32 if args.platform == "nvidia" else 8
+    )
+    warmup = args.warmup if args.warmup is not None else (
+        2 if args.platform == "nvidia" else 1
+    )
+    iterations = args.iters if args.iters is not None else (
+        3 if args.platform == "nvidia" else 1
+    )
+    if entries <= 0 or query_count <= 0:
+        parser.error("--entries and --query-count must be positive")
+    if warmup < 0 or iterations <= 0:
+        parser.error("--warmup must be non-negative and --iters must be positive")
 
     environment_build = os.environ.get("RAG_BUILD")
     default_build = (
@@ -49,7 +68,7 @@ def main() -> int:
         / ("build-cuda" if args.platform == "nvidia" else "build-tt-metal")
     )
     executable = (args.rag_bench or default_build / "rag_bench").resolve()
-    data = args.data.resolve()
+    data = (args.data or RAG_ROOT / "bench_data" / f"demo-{entries}").resolve()
     results = (
         args.results or RAG_ROOT / "results" / f"demo-smoke-{args.platform}"
     ).resolve()
@@ -66,8 +85,8 @@ def main() -> int:
         sys.executable,
         str(RAG_ROOT / "tools" / "generate_corpus.py"),
         "--output", str(data),
-        "--entries", "8",
-        "--query-count", "8",
+        "--entries", str(entries),
+        "--query-count", str(query_count),
     ]
     benchmark = [
         sys.executable,
@@ -78,8 +97,8 @@ def main() -> int:
         "--expected", str(data / "expected.json"),
         "--backends", backend,
         "--batches", "1",
-        "--warmup", "1",
-        "--iters", "1",
+        "--warmup", str(warmup),
+        "--iters", str(iterations),
         "--trials", "1",
         "--telemetry-provider", "none",
         "--results", str(results),
@@ -87,7 +106,8 @@ def main() -> int:
 
     print(f"Demo platform: {args.platform}")
     print(f"Backend: {backend}")
-    print(f"Fixture: 8 entries, 8 queries")
+    print(f"Fixture: {entries} entries, {query_count} queries")
+    print(f"Timing: {warmup} warmups, {iterations} measured iterations")
     print(f"Results: {results}")
     print(f"Benchmark working directory: {benchmark_cwd}")
     print(f"\n$ {command_text(generate)}")

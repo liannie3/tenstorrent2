@@ -144,9 +144,20 @@ def run_benchmark(
                 diagnostics + "\n", encoding="utf-8", newline="\n"
             )
     if not records or list(records[0]) != RAW_FIELDS:
+        diagnostics = "\n".join(
+            part.strip()
+            for part in (stdout_diagnostics, completed.stderr)
+            if part.strip()
+        )
+        diagnostic_suffix = (
+            f"\nrag_bench diagnostics:\n{diagnostics[-4000:]}"
+            if diagnostics else
+            "\nrag_bench produced no diagnostic output; rebuild it from the current source tree"
+        )
         raise RuntimeError(
             f"{backend} produced an unexpected rag_bench schema: "
             f"{list(records[0]) if records else 'no records'}"
+            f"{diagnostic_suffix}"
         )
     return records
 
