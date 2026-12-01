@@ -43,18 +43,10 @@ def main() -> int:
         "--dry-run", action="store_true", help="print commands without running them"
     )
     args = parser.parse_args()
-    entries = args.entries if args.entries is not None else (
-        100 if args.platform == "nvidia" else 8
-    )
-    query_count = args.query_count if args.query_count is not None else (
-        32 if args.platform == "nvidia" else 8
-    )
-    warmup = args.warmup if args.warmup is not None else (
-        2 if args.platform == "nvidia" else 1
-    )
-    iterations = args.iters if args.iters is not None else (
-        3 if args.platform == "nvidia" else 1
-    )
+    entries = args.entries if args.entries is not None else 1_000
+    query_count = args.query_count if args.query_count is not None else 128
+    warmup = args.warmup if args.warmup is not None else 2
+    iterations = args.iters if args.iters is not None else 3
     if entries <= 0 or query_count <= 0:
         parser.error("--entries and --query-count must be positive")
     if warmup < 0 or iterations <= 0:
@@ -68,7 +60,9 @@ def main() -> int:
         / ("build-cuda" if args.platform == "nvidia" else "build-tt-metal")
     )
     executable = (args.rag_bench or default_build / "rag_bench").resolve()
-    data = (args.data or RAG_ROOT / "bench_data" / f"demo-{entries}").resolve()
+    data = (
+        args.data or RAG_ROOT / "bench_data" / f"demo-{entries}"
+    ).resolve()
     results = (
         args.results or RAG_ROOT / "results" / f"demo-smoke-{args.platform}"
     ).resolve()
