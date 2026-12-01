@@ -159,8 +159,11 @@ def main():
         assert validation_lines[1].startswith(
             "[PASS] 2/4 Workload size and parameters:"
         )
-        assert "max_abs_error=" in validation_lines[2]
-        assert "<= threshold=0.032" in validation_lines[2]
+        assert validation_lines[2].startswith(
+            "[PASS] 3/4 Output correctness vs CPU:"
+        )
+        assert "max_abs_error=" in benchmark_run.stdout
+        assert "<= threshold=0.032" in benchmark_run.stdout
         assert validation_lines[3].startswith("[PASS] 4/4 Output validity:")
         with (results / "rag_quality_gate.csv").open(newline="", encoding="utf-8") as source:
             quality = list(csv.DictReader(source))
