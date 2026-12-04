@@ -121,7 +121,7 @@ if bad_outputs == 0:
 else:
     print(f"    ===Pipeline hybrid prompt output validation check FAILED!===\n    ===Expected every image to get a valid hybrid prompt string, actual: {len(images) - bad_outputs} / {len(images)} valid===")
 
-tag = args.name + ("_native" if args.native else "") + (f"_{args.optimization}" if args.optimization else "") + f"_step{args.step}"
+tag = args.name + ("_native_bf16" if args.native else "") + (f"_{args.optimization}" if args.optimization else "") + f"_step{args.step}"
 out_path = OUT_DIR / f"prompts_{tag}.json"
 with open(out_path, "w") as f:
     json.dump({"prompt": args.prompt, "prompts": prompts}, f, indent = 1)
