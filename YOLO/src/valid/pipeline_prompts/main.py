@@ -6,7 +6,7 @@ from pathlib import Path
 
 SRC_DIR = Path(__file__).resolve().parent.parent.parent #YOLO/src (this file is in YOLO/src/valid/golden_file_accuracy)
 sys.path.insert(0, str(SRC_DIR / "yolo"))
-from yoloPIPE import make_hybrid_prompt, harness_detect, native_detect
+from yoloPIPE import make_hybrid_prompt, harness_detect, native_detect, plural
 
 #NOTE: PIPELINE VALIDATION: runs yoloPIPE's front end over every nth dataset image and saves each image's hybrid prompt
 #      run it on both platforms with the same --step and --prompt, copy one file over, then --compare
@@ -83,8 +83,9 @@ for img in images:
 print("\nVALIDATION 2: hybrid prompts")
 start = args.prompt + ". Notably scan for: "
 end = " objects during analysis."
-class_names = set(names.values()) #the 80 coco names from the model that made the detections
-bad_outputs = 0
+valid_items = set() #everything yoloPIPE can write for the model's 80 coco names, e.g. "car" or "multiple cars"
+for n in names.values():
+    valid_items.update([n, "multiple " + plural(n)])bad_outputs = 0
 no_classes = 0
 if len(prompts) != len(images):
     print(f"  ONLY {len(prompts)} PROMPTS FOR {len(images)} IMAGES")
@@ -98,9 +99,9 @@ for n, p in prompts.items():
     elif not p.startswith(start) or not p.endswith(end):
         problem = "NOT IN THE T' = [T; T_obj] FORMAT"
     else:
-        added = p[len(start):len(p) - len(end)] #e.g. "car, truck, and bus"
-        added = [c.strip().removeprefix("and ") for c in added.split(", ") if c.strip()]
-        unknown = [c for c in added if c not in class_names]
+        added = added.replace(", and ", ", ").removeprefix("and ").replace(" and ", ", ") #splits "a, b, and c" and "a and b"
+        added = [c.strip() for c in added.split(", ") if c.strip()]
+        unknown = [c for c in added if c not in valid_items]
         if unknown:
             problem = f"NAMES CLASSES YOLO DOESN'T HAVE: {unknown}"
         elif not added:
