@@ -85,7 +85,8 @@ start = args.prompt + ". Notably scan for: "
 end = " objects during analysis."
 valid_items = set() #everything yoloPIPE can write for the model's 80 coco names, e.g. "car" or "multiple cars"
 for n in names.values():
-    valid_items.update([n, "multiple " + plural(n)])bad_outputs = 0
+    valid_items.update([n, "multiple " + plural(n)])
+bad_outputs = 0
 no_classes = 0
 if len(prompts) != len(images):
     print(f"  ONLY {len(prompts)} PROMPTS FOR {len(images)} IMAGES")
