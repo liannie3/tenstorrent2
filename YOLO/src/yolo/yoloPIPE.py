@@ -16,24 +16,37 @@ SRC_DIR = SCRIPT_DIR.parent #YOLO/src, where both harness folders are
 #USAGE: python yoloPIPE.py path/to/image.jpg "what should the driver watch out for"
 
 
+#helper function that turns a class name plural (person -> people, bus -> buses, car -> cars)
+def plural(class_name):
+    if class_name == "person":
+        return "people"
+    if class_name.endswith(("s", "sh", "ch", "x")): #bus, bench, toothbrush
+        return class_name + "es"
+    return class_name + "s"
+
 def make_hybrid_prompt(prompt, class_ids, names):
-    #detect classes undetected in prompt to add front-end context
-    cat_list = []
+    #detect classes undetected in prompt to add front-end context, counting the boxes of each
+    counts = {} #class name -> number of boxes, in the order yolo found them
     for class_tensor in class_ids:
         class_id = int(class_tensor) #class id are encoded  as ints
         class_name = names[class_id] #fetch string associated with class id
-        if not ( (class_name in prompt) or (class_name in cat_list) ):
-            cat_list.append(class_name) 
-    
-    #format T_obj into readable english
-    cat = ""
-    i = 0;
-    for word in cat_list:
-        if i == len(cat_list)-1:
-            cat += "and " + cat_list[i]
+        if not (class_name in prompt):
+            counts[class_name] = counts.get(class_name, 0) + 1
+
+    cat_list = []
+    for class_name, n in counts.items():
+        if n == 1:
+            cat_list.append(class_name) #car
         else:
-            cat = cat + cat_list[i] + ", "
-        i+=1
+            cat_list.append("multiple " + plural(class_name)) #multiple cars
+
+    #format T_obj into readable english
+    if len(cat_list) == 1:
+        cat = cat_list[0] #car
+    elif len(cat_list) == 2:
+        cat = cat_list[0] + " and " + cat_list[1] #car and multiple people
+    else:
+        cat = ", ".join(cat_list[:-1]) + ", and " + cat_list[-1] if cat_list else "" #multiple cars, bus, and multiple people
 
     #return hybrid prompt
     return prompt + ". Notably scan for: " + cat + " objects during analysis."
