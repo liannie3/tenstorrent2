@@ -90,10 +90,11 @@ def harness_detect(image, optimization):
     
 #helper function that runs plain ultralytics on the image (NOT THROUGH HARNESS)
 def native_detect(image):
-    device = "cuda" if torch.cuda.is_available() else "cpu" #runs on NVIDIA and APL devices only so CPU for tt side
+    device = "cpu" #runs on NVIDIA and APL devices only so set to CPU for objectivity with tt side
     model = YOLO(str(SCRIPT_DIR / "yolov8n.pt")) #set model as pretrained nano yolo
-    results = model(image, profile = True, device = device) #run detection on input img with pipeline level benchmarking
-
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        results = model(image, profile = True, device = device) #run detection on input img with pipeline level benchmarking
+    
     #NOTE: return (x1, y1, x2, y2, confidence, class) detections for the image and corresponding dictionary of class IDs used by model to translate from int to detected class
     return results[0].boxes.data.float().cpu(), model.names
     
@@ -102,7 +103,7 @@ def main():
     parser.add_argument("image", help = "front view image path (.png, .jpg or .jpeg)")
     parser.add_argument("prompt", help = "VQA prompt, group together within quotes")
     parser.add_argument("--optimization", default = None, help = "TT: 0, 1 or 2 (defaulted to 2)   jetson: inductor, aot_eager, or eager (defaulted to inductor)")
-    parser.add_argument("--native", action = "store_true", help = "use native ultralytics instead of this platform's harness (defaulted to CPU detections on TT)")
+    parser.add_argument("--native", action = "store_true", help = "use native ultralytics (fp32, CPU) instead of this platform's harness")    
     args = parser.parse_args()
     
     if not args.image.lower().endswith((".png",".jpg",".jpeg")): #ensure valid img type
