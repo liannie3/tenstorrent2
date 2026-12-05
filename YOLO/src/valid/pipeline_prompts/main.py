@@ -14,7 +14,7 @@ from yoloPIPE import make_hybrid_prompt, harness_detect, native_detect, plural
 #NOTE: PIPELINE VALIDATION: runs yoloPIPE's front end over every nth dataset image and saves each image's hybrid prompt
 #      check 1: data path is found and every input image is valid
 #      check 2: every output is a hybrid prompt string the next model can take as input
-#      check 3 (--compare): the other platform made the same hybrid prompts
+#      check 3 (--compare): another run (other platform or --native) made the same hybrid prompts
 #USAGE: python pipeline_prompts/main.py --name jetson --step 16
 #       python pipeline_prompts/main.py --name tt --step 16 --compare jetson_step16      (after copying prompts_jetson_step16.json to the TT pc)
 parser = argparse.ArgumentParser(formatter_class = lambda prog: argparse.HelpFormatter(prog, max_help_position = 60))
@@ -29,7 +29,7 @@ args = parser.parse_args()
 IMG_DIR = SRC_DIR.parent / "input_images" / "CAM_FRONT"
 OUT_DIR = SRC_DIR.parent / "benchmarking" / "pipeline_prompts"
 OUT_DIR.mkdir(parents = True, exist_ok = True)
-MATCH_PCT = 95 #% of images that must get the identical hybrid prompt on both platforms (--compare)
+MATCH_PCT = 95 #% of images that must get the same added classes and counts on both runs (--compare)
 
 #VALIDATION CHECK 1: INPUT DATA, the data path exists and every image in the step can be read as a 3 channel (BGR) color image
 #NOTE: checked before the harness runs, since run_pipeline skips unreadable images and the prompts would no longer line up with their files
@@ -71,6 +71,17 @@ if not args.native:
         return loaded[0]
     harness_main.load_model = load_once #harness_detect's "from main import load_model" now gets this
 
+#NOTE: native_detect also loads yolov8n.pt on every call, so hand back the first loaded model for every image after it
+if args.native:
+    import yoloPIPE
+    first_yolo = yoloPIPE.YOLO
+    yolo_models = {}
+    def yolo_once(path):
+        if path not in yolo_models:
+            yolo_models[path] = first_yolo(path)
+        return yolo_models[path]
+    yoloPIPE.YOLO = yolo_once #native_detect's YOLO(...) now gets this
+
 #NOTE: the harness's setup and stage time prints are hidden, only the prompts matter here
 prompts = {}
 for img in images:
@@ -87,6 +98,13 @@ print()
 #  a non empty printable string, in the T' = [T; T_obj] format yoloPIPE builds, only naming classes yolo actually has
 start = args.prompt + ". Notably scan for: "
 end = " objects during analysis."
+
+#helper function that pulls the added items out of a hybrid prompt, e.g. ["multiple cars", "truck", "bus"]
+def added_items(p):
+    added = p[len(start):len(p) - len(end)] #e.g. "multiple cars, truck, and bus"
+    added = added.replace(", and ", ", ").removeprefix("and ").replace(" and ", ", ") #splits "a, b, and c" and "a and b"
+    return [c.strip() for c in added.split(", ") if c.strip()]
+
 valid_items = set() #everything yoloPIPE can write for the model's 80 coco names, e.g. "car" or "multiple cars"
 for n in names.values():
     valid_items.update([n, "multiple " + plural(n)])
@@ -101,9 +119,7 @@ for n, p in prompts.items():
     elif not p.startswith(start) or not p.endswith(end):
         problem = "NOT IN THE T' = [T; T_obj] FORMAT"
     else:
-        added = p[len(start):len(p) - len(end)] #e.g. "multiple cars, truck, and bus"
-        added = added.replace(", and ", ", ").removeprefix("and ").replace(" and ", ", ") #splits "a, b, and c" and "a and b"
-        added = [c.strip() for c in added.split(", ") if c.strip()]
+        added = added_items(p)
         unknown = [c for c in added if c not in valid_items]
         if unknown:
             problem = f"NAMES CLASSES YOLO DOESN'T HAVE: {unknown}"
@@ -121,13 +137,15 @@ if bad_outputs == 0:
 else:
     print(f"    ===Pipeline hybrid prompt output validation check FAILED!===\n    ===Expected every image to get a valid hybrid prompt string, actual: {len(images) - bad_outputs} / {len(images)} valid===")
 
-tag = args.name + ("_native_bf16" if args.native else "") + (f"_{args.optimization}" if args.optimization else "") + f"_step{args.step}"
+tag = args.name + ("_native" if args.native else "") + (f"_{args.optimization}" if args.optimization else "") + f"_step{args.step}"
 out_path = OUT_DIR / f"prompts_{tag}.json"
 with open(out_path, "w") as f:
     json.dump({"prompt": args.prompt, "prompts": prompts}, f, indent = 1)
 print(f"\nsaved {len(prompts)} hybrid prompts at {out_path}")
 
-#VALIDATION CHECK 3 (--compare): the other platform's pipeline made the same hybrid prompts on the same images
+#VALIDATION CHECK 3 (--compare): the other run's pipeline tells the next model the same thing on the same images
+#NOTE: classes are listed in confidence order, so a tiny confidence shift can swap two of them without changing what the next model is told
+#      so the check passes on the same added items in any order, identical strings are reported alongside
 if args.compare:
     other_path = OUT_DIR / f"prompts_{args.compare}.json"
     if not other_path.exists():
@@ -138,21 +156,26 @@ if args.compare:
         sys.exit("ERROR: THE TWO FILES USED DIFFERENT --prompt")
     common = [n for n in prompts if n in other["prompts"]]
     if not common:
-        sys.exit("ERROR: NO IMAGES IN COMMON, use the same --step on both platforms")
-    same = 0
+        sys.exit("ERROR: NO IMAGES IN COMMON, use the same --step on both runs")
+    identical = 0
+    same_items = 0
     shown = 0
     for n in common:
         if prompts[n] == other["prompts"][n]:
-            same += 1
-        elif shown < 3: #print a few that differ
+            identical += 1
+        if sorted(added_items(prompts[n])) == sorted(added_items(other["prompts"][n])):
+            same_items += 1
+        elif shown < 3: #print a few where the next model would be told something different
             print(f"  {n}\n    {tag}: {prompts[n]}\n    {args.compare}: {other['prompts'][n]}")
             shown += 1
-    match = round(100 * same / len(common), 1)
-    print("identical hybrid prompts:", same, "/", len(common), "=", match, "%")
+    identical_pct = round(100 * identical / len(common), 1)
+    match = round(100 * same_items / len(common), 1)
+    print("identical hybrid prompts:", identical, "/", len(common), "=", identical_pct, "%")
+    print("same added classes and counts (order ignored):", same_items, "/", len(common), "=", match, "%")
     if match >= MATCH_PCT:
-        print(f"    ===Pipeline cross platform hybrid prompt validation check PASSED!===\n    ===Expected {MATCH_PCT}% identical or above, actual: {match}%===")
+        print(f"    ===Pipeline hybrid prompt match validation check PASSED!===\n    ===Expected {MATCH_PCT}% matching or above, actual: {match}%===")
     else:
-        print(f"    ===Pipeline cross platform hybrid prompt validation check FAILED!===\n    ===Expected {MATCH_PCT}% identical or above, actual: {match}%===")
+        print(f"    ===Pipeline hybrid prompt match validation check FAILED!===\n    ===Expected {MATCH_PCT}% matching or above, actual: {match}%===")
 
 #NOTE: on TT the nanobind leak report prints at exit, hide it once everything above has printed
 sys.stdout.flush()
